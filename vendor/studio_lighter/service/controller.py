@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import time
 from dataclasses import dataclass
-from typing import Any, Iterable
+from typing import Any, Awaitable, Callable
 
 from ..amaran_replay import ReplayPacket
 from ..constants import DEFAULT_VENDOR_COMPANY_ID, DEFAULT_VENDOR_MODEL_ID
@@ -17,12 +17,11 @@ from ..mesh_config import (
 )
 from ..mesh_crypto import encode_unsegmented_device_message
 from ..mesh_provisioning import provision_device
-from ..mesh_proxy import send_packets_via_proxy
-from ..mesh_scan import MeshScanDevice, find_mesh_device, scan_mesh_devices
 from ..mesh_state import allocate_unicast_address, ensure_mesh_network, next_sequence
 from ..models import (
     Light,
     LightState,
+    MeshScanDevice,
     Preset,
     Scene,
     is_generic_device_name,
@@ -42,6 +41,7 @@ class ScannedDevice:
     saved: bool
     generic_name: bool
     rssi: int | None = None
+    service_uuids: tuple[str, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -52,21 +52,26 @@ class ScannedDevice:
             "provisioned": self.provisioned,
             "rssi": self.rssi,
             "saved": self.saved,
+            "service_uuids": self.service_uuids,
         }
 
 
 class StudioController:
-    """Async service API used by Home Assistant, CLI wrappers, and the web app."""
+    """Async service API used by the Home Assistant integration."""
 
     def __init__(
         self,
         store: StateStore,
         *,
+        scanner: Callable[..., Awaitable[list[MeshScanDevice]]],
+        ble_device_resolver: Callable[[str], Awaitable[Any]],
         proxy_session: AsyncProxySession | None = None,
         scan_cache_seconds: float = 30.0,
     ) -> None:
         self.store = store
-        self.proxy = proxy_session or AsyncProxySession()
+        self.proxy = proxy_session or AsyncProxySession(ble_device_resolver=ble_device_resolver)
+        self.scanner = scanner
+        self.ble_device_resolver = ble_device_resolver
         self.scan_cache_seconds = scan_cache_seconds
         self._lock = asyncio.Lock()
         self._scan_cache: tuple[float, list[ScannedDevice]] | None = None
@@ -89,7 +94,7 @@ class StudioController:
 
         state = self.store.load()
         saved_addresses = {address.upper() for address in state.lights}
-        devices = await scan_mesh_devices(timeout=timeout)
+        devices = await self.scanner(timeout=timeout)
         scanned = [
             ScannedDevice(
                 name=device.name,
@@ -99,6 +104,7 @@ class StudioController:
                 saved=device.address.upper() in saved_addresses,
                 generic_name=is_generic_device_name(device.name),
                 rssi=device.rssi,
+                service_uuids=device.service_uuids,
             )
             for device in devices
         ]
@@ -141,7 +147,7 @@ class StudioController:
             unicast_address = allocate_unicast_address(network)
 
             device_name = None
-            device = await find_mesh_device(address, timeout=min(scan_timeout, 3.0))
+            device = await self._find_mesh_device(address, timeout=min(scan_timeout, 3.0))
             if device is not None:
                 if device.provisioned:
                     raise ValueError(
@@ -149,13 +155,19 @@ class StudioController:
                     )
                 device_name = device.name
 
+            provisioning_target = address
+            if self.ble_device_resolver is not None:
+                provisioning_target = await self.ble_device_resolver(address)
+                if provisioning_target is None:
+                    raise RuntimeError(f"{address} is not available from Home Assistant Bluetooth")
+
             light_name, resolved_model = resolve_provision_identity(
                 name=name,
                 model=model,
                 device_name=device_name,
             )
             result = await provision_device(
-                address=address,
+                address=provisioning_target,
                 network_key=bytes.fromhex(network.network_key),
                 application_key=bytes.fromhex(network.application_key),
                 unicast_address=unicast_address,
@@ -222,12 +234,25 @@ class StudioController:
             )
             self.store.save(state)
 
-        await self.proxy.connect(address, scan_timeout=scan_timeout)
-        sent, notifications = await self.proxy.send_packets(
-            packets,
-            delay_seconds=delay_seconds,
-            listen_seconds=listen_seconds,
-        )
+        deadline = time.monotonic() + max(scan_timeout, 20.0)
+        last_error: Exception | None = None
+        while time.monotonic() < deadline:
+            try:
+                await self.proxy.connect(address, scan_timeout=scan_timeout)
+                sent, notifications = await self.proxy.send_packets(
+                    packets,
+                    delay_seconds=delay_seconds,
+                    listen_seconds=listen_seconds,
+                )
+                break
+            except Exception as error:
+                last_error = error
+                await self.proxy.disconnect()
+                await asyncio.sleep(2.0)
+        else:
+            assert last_error is not None
+            raise last_error
+
         self._remember_proxy(address)
         return sent, notifications
 
@@ -384,7 +409,7 @@ class StudioController:
         if packet is not None:
             result = await self._send_packets([packet], for_light=address)
             gateway = result[0]
-            device = await find_mesh_device(address, timeout=5.0)
+            device = await self._find_mesh_device(address, timeout=5.0)
             if device is not None and device.provisioned:
                 raise RuntimeError(
                     "mesh node reset was sent, but the light still advertises as provisioned; "
@@ -415,6 +440,17 @@ class StudioController:
             "force_local": not reset_node,
             "proxy_address": gateway,
         }
+
+    async def _find_mesh_device(self, address: str, *, timeout: float) -> MeshScanDevice | None:
+        normalized = address.upper()
+        return next(
+            (
+                scanned
+                for scanned in await self.scanner(timeout=timeout)
+                if scanned.address.upper() == normalized
+            ),
+            None,
+        )
 
     async def _send_built(
         self,
@@ -523,58 +559,6 @@ def build_config_packets(
             (name, access_payload, next_sequence(app_state)) for name, access_payload in config_messages
         )
     ]
-
-
-def configure_node(
-    args: Any,
-    app_state: AppState,
-    light: Light,
-    node: MeshNodeState,
-    *,
-    company_id: int,
-    model_id: int,
-    group_address: int,
-) -> None:
-    if app_state.mesh_network is None:
-        raise RuntimeError("no local mesh network exists; run provision first")
-    if light.mesh_address is None:
-        raise RuntimeError(f"light {light.address!r} has no mesh address")
-
-    network = app_state.mesh_network
-    packets = build_config_packets(
-        app_state=app_state,
-        device_key=bytes.fromhex(node.device_key),
-        network_key=bytes.fromhex(network.network_key),
-        application_key=bytes.fromhex(network.application_key),
-        source=network.provisioner_address,
-        destination=light.mesh_address,
-        element_address=node.unicast_address,
-        group_address=group_address,
-        iv_index=network.iv_index,
-        company_id=company_id,
-        model_id=model_id,
-    )
-    sent, notifications = asyncio.run(
-        send_packets_via_proxy(
-            packets,
-            address=light.address,
-            scan_timeout=getattr(args, "scan_timeout", 10.0),
-            delay_seconds=getattr(args, "delay", 0.4),
-            listen_seconds=getattr(args, "listen", 1.0),
-        )
-    )
-    for sent_packet, packet in zip(sent, packets, strict=True):
-        print(
-            f"sent config {sent_packet.name}\tseq={sent_packet.sequence}"
-            f"\taccess={packet.access_payload.hex()}\tproxy_pdu={sent_packet.proxy_pdu.hex()}"
-        )
-    if getattr(args, "verbose", False):
-        for index, notification in enumerate(notifications, 1):
-            print(f"proxy notification {index}: {notification.hex()}")
-    print(
-        f"Configured {light.name}: appkey bound to vendor model "
-        f"company=0x{company_id:04x} model=0x{model_id:04x} group=0x{group_address:04x}."
-    )
 
 
 def apply_remembered_defaults(app_state: AppState, address: str, light_state: LightState) -> LightState:

@@ -195,11 +195,23 @@ def build_cct_access(kelvin: int, tint: float = 0.0, *, brightness: int | None =
 
 
 def build_brightness_access(brightness: int) -> bytes:
-    """Build a brightness-only opcode 0x26 payload from decoded Desktop captures."""
+    """Build a brightness-only opcode 0x26 payload."""
     _validate_brightness(brightness)
-    if brightness in AMARAN_CAPTURED_BRIGHTNESS_ACCESS:
-        return AMARAN_CAPTURED_BRIGHTNESS_ACCESS[brightness]
-    raise ValueError("brightness-only payload is only decoded for captured brightness anchors")
+    return build_vendor_color_access(
+        bytes(
+            [
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                0x00,
+                _brightness_fraction_marker(brightness),
+                _brightness_to_payload_byte(brightness),
+                0x8F,
+            ]
+        )
+    )
 
 
 def build_hsic_access(*, hue: float, saturation: float, brightness: int) -> bytes:
@@ -285,6 +297,10 @@ def _validate_brightness(brightness: int) -> None:
 def _brightness_to_payload_byte(brightness: int) -> int:
     # Captured values map brightness percent to floor(percent * 2.5).
     return int(brightness * 250 / 100)
+
+
+def _brightness_fraction_marker(brightness: int) -> int:
+    return 0x80 if brightness % 2 else 0x00
 
 
 @dataclass(frozen=True)

@@ -1,6 +1,10 @@
 {
   "config": {
     "step": {
+      "user": {
+        "title": "Configure Studio Lighter",
+        "description": "Scan for factory-reset Amaran mesh lights nearby."
+      },
       "select": {
         "title": "Select light",
         "description": "Choose a factory-reset Amaran mesh light to provision."
@@ -24,6 +28,10 @@
     },
     "abort": {
       "no_devices": "No factory-reset Amaran mesh lights were found. Factory-reset the light and keep it powered on nearby, then try again.",
+      "already_provisioned": "Studio Lighter found nearby Amaran mesh lights, but they are already mesh-provisioned. Factory-reset the light first, then try onboarding again.",
+      "light_added": "The light was added to the existing Studio Lighter entry.",
+      "no_lights_configured": "No Studio Lighter lights were provisioned, so no configuration was created.",
+      "single_instance_configured": "Studio Lighter is already configured. Open the existing Studio Lighter entry and use Configure to add another factory-reset light.",
       "scan_failed": "Scanning for Amaran mesh lights failed. Check Bluetooth access in the Home Assistant logs.",
       "provision_failed": "Provisioning the light failed. Check that the light is still powered on and factory-reset, then try again."
     }
@@ -39,6 +47,7 @@
     },
     "abort": {
       "no_devices": "No factory-reset Amaran mesh lights were found. Factory-reset the light and keep it powered on nearby, then try again.",
+      "already_provisioned": "Studio Lighter found nearby Amaran mesh lights, but they are already mesh-provisioned. Factory-reset the light first, then try onboarding again.",
       "scan_failed": "Scanning for Amaran mesh lights failed. Check Bluetooth access in the Home Assistant logs.",
       "provision_failed": "Provisioning the light failed. Check that the light is still powered on and factory-reset, then try again."
     }

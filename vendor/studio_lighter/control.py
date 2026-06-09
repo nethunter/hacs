@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import asyncio
 from dataclasses import dataclass
 
 from .vendors.amaran.codec import (
@@ -15,9 +14,9 @@ from .vendors.amaran.codec import (
     build_raw_access_packet,
     build_rgb_access,
 )
-from .mesh_proxy import SentProxyPacket, send_packets_via_proxy
 from .mesh_state import next_sequence
 from .models import Light, LightState
+from .proxy_session import SentProxyPacket
 from .storage import AppState
 
 
@@ -126,23 +125,6 @@ def apply_states_via_local_mesh(
         applied=applied,
         sent=tuple(sent),
         notifications=tuple(notifications),
-    )
-
-
-async def _send_packets(
-    packets: list[ReplayPacket],
-    *,
-    address: str,
-    scan_timeout: float,
-    delay_seconds: float,
-    listen_seconds: float,
-) -> tuple[list[SentProxyPacket], list[bytes]]:
-    return await send_packets_via_proxy(
-        packets,
-        address=address,
-        scan_timeout=scan_timeout,
-        delay_seconds=delay_seconds,
-        listen_seconds=listen_seconds,
     )
 
 

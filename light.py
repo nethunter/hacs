@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from typing import Any
 
 from homeassistant.components.light import (
@@ -12,7 +13,7 @@ from homeassistant.components.light import (
     LightEntity,
 )
 from homeassistant.config_entries import ConfigEntry
-from homeassistant.core import HomeAssistant
+from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
@@ -20,10 +21,13 @@ from ._vendor import install as install_vendor
 
 install_vendor()
 
+from studio_lighter.constants import AMARAN_CCT_MAX_KELVIN, AMARAN_CCT_MIN_KELVIN
 from studio_lighter import LightState
 
 from .const import DOMAIN
 from .coordinator import StudioLighterCoordinator
+
+_LOGGER = logging.getLogger(__name__)
 
 
 async def async_setup_entry(
@@ -32,20 +36,34 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     coordinator: StudioLighterCoordinator = hass.data[DOMAIN][entry.entry_id]
-    async_add_entities(
-        StudioLighterLight(coordinator, light)
-        for light in coordinator.data.get("lights", [])
-    )
+    known_addresses: set[str] = set()
+
+    @callback
+    def async_add_missing_lights() -> None:
+        new_entities = []
+        for light in coordinator.data.get("lights", []):
+            address = light["address"]
+            if address in known_addresses:
+                continue
+            known_addresses.add(address)
+            new_entities.append(StudioLighterLight(coordinator, light))
+        if new_entities:
+            async_add_entities(new_entities)
+
+    async_add_missing_lights()
+    entry.async_on_unload(coordinator.async_add_listener(async_add_missing_lights))
 
 
 class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntity):
     """Home Assistant entity for one provisioned studio light."""
 
-    _attr_supported_color_modes = {ColorMode.ONOFF, ColorMode.BRIGHTNESS, ColorMode.COLOR_TEMP, ColorMode.RGB}
+    _attr_min_color_temp_kelvin = AMARAN_CCT_MIN_KELVIN
+    _attr_max_color_temp_kelvin = AMARAN_CCT_MAX_KELVIN
 
     def __init__(self, coordinator: StudioLighterCoordinator, light: dict[str, Any]) -> None:
         super().__init__(coordinator)
         self._address = light["address"]
+        self._optimistic_state: dict[str, Any] | None = None
         self._attr_unique_id = f"{DOMAIN}_{self._address}"
         self._attr_name = light["name"]
         self._attr_device_info = {
@@ -59,17 +77,23 @@ class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntit
     def _light(self) -> dict[str, Any]:
         for light in self.coordinator.data.get("lights", []):
             if light["address"] == self._address:
+                if self._optimistic_state is not None:
+                    return {**light, "current_state": self._optimistic_state}
                 return light
-        return {"address": self._address, "current_state": {}}
+        return {"address": self._address, "current_state": self._optimistic_state or {}}
 
     @property
     def available(self) -> bool:
         return bool(self._light.get("current_state") is not None)
 
     @property
+    def supported_color_modes(self) -> set[ColorMode]:
+        return {ColorMode.COLOR_TEMP, ColorMode.RGB}
+
+    @property
     def is_on(self) -> bool | None:
         state = self._light.get("current_state", {})
-        return state.get("on")
+        return bool(state.get("on", False))
 
     @property
     def brightness(self) -> int | None:
@@ -94,11 +118,7 @@ class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntit
         state = self._light.get("current_state", {})
         if state.get("rgb"):
             return ColorMode.RGB
-        if state.get("cct"):
-            return ColorMode.COLOR_TEMP
-        if state.get("brightness") is not None:
-            return ColorMode.BRIGHTNESS
-        return ColorMode.ONOFF
+        return ColorMode.COLOR_TEMP
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         brightness = kwargs.get(ATTR_BRIGHTNESS)
@@ -110,7 +130,28 @@ class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntit
             cct=int(color_temp_kelvin) if color_temp_kelvin is not None else None,
             rgb="%02x%02x%02x" % tuple(rgb_color) if rgb_color else None,
         ).normalized()
-        await self.coordinator.async_set_light_state(self._address, state)
+        _LOGGER.debug("Studio Lighter turn_on kwargs=%s resolved_state=%s", kwargs, state.to_dict())
+        await self._async_set_state(state)
 
     async def async_turn_off(self, **kwargs: Any) -> None:
-        await self.coordinator.async_set_light_state(self._address, LightState(on=False))
+        await self._async_set_state(LightState(on=False))
+
+    async def _async_set_state(self, state: LightState) -> None:
+        previous = self._light.get("current_state", {})
+        self._optimistic_state = _merge_state(previous, state.to_dict())
+        self.async_write_ha_state()
+        try:
+            await self.coordinator.async_set_light_state(self._address, state)
+        finally:
+            self._optimistic_state = None
+            self.async_write_ha_state()
+
+
+def _merge_state(previous: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    merged = {**previous, **update}
+    if "rgb" in update:
+        merged.pop("cct", None)
+        merged.pop("tint", None)
+    if "cct" in update:
+        merged.pop("rgb", None)
+    return merged

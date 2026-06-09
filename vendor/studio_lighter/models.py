@@ -15,8 +15,12 @@ MODEL_ALIASES = {
     "ace 25c": "Ace 25c",
     "pavo-60": "Pavo 60",
     "pavo 60": "Pavo 60",
+    "pavo-60c": "Pavo 60",
+    "pavo 60c": "Pavo 60",
     "pavo-120": "Pavo 120",
     "pavo 120": "Pavo 120",
+    "pavo-120c": "Pavo 120",
+    "pavo 120c": "Pavo 120",
     "unknown": UNKNOWN_MODEL,
 }
 
@@ -45,6 +49,11 @@ def deduce_model_from_device_name(device_name: str | None) -> str:
         .replace("_", "")
         .replace(" ", "")
     )
+    for alias, model in MODEL_ALIASES.items():
+        if model == UNKNOWN_MODEL:
+            continue
+        if alias.replace("-", "").replace(" ", "") in compact:
+            return model
     for model in sorted(SUPPORTED_MODELS, key=len, reverse=True):
         if model.lower().replace(" ", "") in compact:
             return model
@@ -65,14 +74,24 @@ def resolve_provision_identity(
 ) -> tuple[str, str]:
     resolved_model = normalize_model_label(model) if model is not None else deduce_model_from_device_name(device_name)
 
-    if name is not None and name.strip():
+    if name is not None and name.strip() and not is_generic_device_name(name):
         resolved_name = name.strip()
-    elif device_name and device_name.strip() and device_name.strip().lower() != "amaran mesh device":
+    elif device_name and device_name.strip() and not is_generic_device_name(device_name):
         resolved_name = device_name.strip()
     else:
         resolved_name = resolved_model
 
     return resolved_name, resolved_model
+
+
+@dataclass(frozen=True)
+class MeshScanDevice:
+    name: str
+    model: str
+    address: str
+    provisioned: bool
+    rssi: int | None
+    service_uuids: tuple[str, ...]
 
 
 @dataclass(frozen=True)

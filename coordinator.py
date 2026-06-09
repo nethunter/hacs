@@ -15,7 +15,9 @@ from ._vendor import install as install_vendor
 install_vendor()
 
 from studio_lighter import AppState, StudioController
+from studio_lighter.proxy_session import AsyncProxySession
 
+from .bluetooth import HassBluetoothAdapter
 from .const import DOMAIN, ENTRY_STATE, STORAGE_KEY, STORAGE_VERSION
 
 _LOGGER = logging.getLogger(__name__)
@@ -50,10 +52,19 @@ class StudioLighterCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         super().__init__(hass, _LOGGER, name=DOMAIN)
         self.entry = entry
         self.store = store
-        self.controller = StudioController(store)
+        self.bluetooth = HassBluetoothAdapter(hass)
+        self.controller = StudioController(
+            store,
+            scanner=self.bluetooth.async_scan,
+            ble_device_resolver=self.bluetooth.async_ble_device_from_address,
+            proxy_session=AsyncProxySession(
+                ble_device_resolver=self.bluetooth.async_ble_device_from_address,
+            ),
+        )
 
     async def _async_setup(self) -> None:
         await self.store.async_load()
+        await self.store.async_save()
         if self.store.load().lights:
             try:
                 await self.controller.ensure_proxy()

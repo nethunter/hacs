@@ -3,13 +3,18 @@ from __future__ import annotations
 import asyncio
 import os
 from dataclasses import dataclass
+from typing import Any
 
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.ciphers.aead import AESCCM
 from cryptography.hazmat.primitives.serialization import Encoding, PublicFormat
 
 from .mesh_crypto import aes_cmac, k1, s1
-from .constants import MESH_PROVISIONING_DATA_IN_UUID, MESH_PROVISIONING_DATA_OUT_UUID
+from .constants import (
+    MESH_PROVISIONING_DATA_IN_UUID,
+    MESH_PROVISIONING_DATA_OUT_UUID,
+    MESH_PROVISIONING_SERVICE_UUID,
+)
 PB_GATT_PROVISIONING_PDU = 0x03
 
 PDU_INVITE = 0x00
@@ -63,7 +68,7 @@ class ProvisioningResult:
 
 async def provision_device(
     *,
-    address: str,
+    address: Any,
     network_key: bytes,
     application_key: bytes,
     unicast_address: int,
@@ -75,8 +80,9 @@ async def provision_device(
 ) -> ProvisioningResult:
     try:
         from bleak import BleakClient
+        from bleak_retry_connector import establish_connection
     except ImportError as error:
-        raise RuntimeError("Bleak is required for provisioning. Install with `python3 -m pip install bleak`.") from error
+        raise RuntimeError("Bleak and bleak-retry-connector are required for provisioning.") from error
 
     queue: asyncio.Queue[bytes] = asyncio.Queue()
 
@@ -85,7 +91,20 @@ async def provision_device(
             print(f"provision rx pb-gatt={bytes(data).hex()}")
         queue.put_nowait(bytes(data))
 
-    async with BleakClient(address) as client:
+    client = await establish_connection(
+        BleakClient,
+        address,
+        "Studio Lighter provisioning",
+        use_services_cache=False,
+        services=[MESH_PROVISIONING_SERVICE_UUID],
+        timeout=timeout,
+    )
+    try:
+        _require_characteristics(
+            client,
+            (MESH_PROVISIONING_DATA_IN_UUID, MESH_PROVISIONING_DATA_OUT_UUID),
+            context="provisioning",
+        )
         await client.start_notify(MESH_PROVISIONING_DATA_OUT_UUID, handle_notification)
         try:
             invite = build_invite_pdu(attention_duration)
@@ -178,6 +197,8 @@ async def provision_device(
             return ProvisioningResult(device_key=device_key, element_count=capabilities.element_count)
         finally:
             await client.stop_notify(MESH_PROVISIONING_DATA_OUT_UUID)
+    finally:
+        await client.disconnect()
 
 
 def build_invite_pdu(attention_duration: int = 0) -> bytes:
@@ -282,6 +303,30 @@ def _require_pdu(pdu: bytes, pdu_type: int) -> None:
 def _format_provisioning_error(error_code: int) -> str:
     name = PROVISIONING_ERROR_NAMES.get(error_code, "Unknown")
     return f"device provisioning failed with error code {error_code} ({name})"
+
+
+def _require_characteristics(client: object, required: tuple[str, ...], *, context: str) -> None:
+    available = _available_characteristic_uuids(client)
+    missing = [uuid for uuid in required if uuid not in available]
+    if missing:
+        raise RuntimeError(
+            f"Bluetooth Mesh {context} characteristics missing: {', '.join(missing)}; "
+            f"available characteristics: {', '.join(sorted(available)) or 'none'}"
+        )
+
+
+def _available_characteristic_uuids(client: object) -> set[str]:
+    services = getattr(client, "services", None)
+    if services is None:
+        return set()
+    characteristics = getattr(services, "characteristics", None)
+    if isinstance(characteristics, dict):
+        return {str(characteristic.uuid).lower() for characteristic in characteristics.values()}
+    found: set[str] = set()
+    for service in services:
+        for characteristic in getattr(service, "characteristics", ()):
+            found.add(str(characteristic.uuid).lower())
+    return found
 
 
 async def _write_provisioning_pdu(client: object, pdu: bytes, *, debug: bool = False) -> None:
