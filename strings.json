@@ -1,0 +1,46 @@
+{
+  "config": {
+    "step": {
+      "select": {
+        "title": "Select light",
+        "description": "Choose a factory-reset Amaran mesh light to provision."
+      },
+      "name": {
+        "title": "Name light",
+        "description": "Confirm the light name and model."
+      },
+      "more": {
+        "title": "Add more lights",
+        "description": "Provision another light now?"
+      }
+    },
+    "progress": {
+      "scan": "Scanning for Amaran mesh lights",
+      "provision": "Provisioning and configuring the light"
+    },
+    "error": {
+      "cannot_connect": "Could not connect to the light",
+      "unknown": "Unexpected error"
+    },
+    "abort": {
+      "no_devices": "No factory-reset Amaran mesh lights were found. Factory-reset the light and keep it powered on nearby, then try again.",
+      "scan_failed": "Scanning for Amaran mesh lights failed. Check Bluetooth access in the Home Assistant logs.",
+      "provision_failed": "Provisioning the light failed. Check that the light is still powered on and factory-reset, then try again."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Configure Studio Lighter"
+      },
+      "remove": {
+        "title": "Remove light"
+      }
+    },
+    "abort": {
+      "no_devices": "No factory-reset Amaran mesh lights were found. Factory-reset the light and keep it powered on nearby, then try again.",
+      "scan_failed": "Scanning for Amaran mesh lights failed. Check Bluetooth access in the Home Assistant logs.",
+      "provision_failed": "Provisioning the light failed. Check that the light is still powered on and factory-reset, then try again."
+    }
+  }
+}
