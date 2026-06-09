@@ -68,8 +68,6 @@ AMARAN_HSIC_H360_S100_BRIGHTNESS_50_ACCESS = bytes.fromhex("2665000000051c192d7d
 AMARAN_HSIC_H197_S100_BRIGHTNESS_50_ACCESS = bytes.fromhex("26f0000000051cb9187d81")
 AMARAN_HSIC_H197_S50_BRIGHTNESS_50_ACCESS = bytes.fromhex("2663000000059cac187d81")
 AMARAN_HSIC_H197_S50_BRIGHTNESS_89_ACCESS = bytes.fromhex("2644000000059cac98de81")
-AMARAN_RGB_MIDTONE_GAMMA = 0.75
-
 AMARAN_CAPTURED_RGB_ACCESS = {
     "000000": AMARAN_BLACK_ACCESS,
     "ff0000": AMARAN_RED_ACCESS,
@@ -129,32 +127,12 @@ AMARAN_CAPTURED_HSIC_ACCESS = {
 def build_rgb_access(rgb: str, *, brightness: int | None = None) -> bytes:
     """Build Amaran Desktop-style opcode 0x26 access payload for a hex RGB color."""
     normalized_rgb = normalize_rgb(rgb)
+    red, green, blue = parse_rgb(normalized_rgb)
     if brightness is not None:
         _validate_brightness(brightness)
-        captured = AMARAN_CAPTURED_RGB_BRIGHTNESS_ACCESS.get((normalized_rgb, brightness))
-        if captured is not None:
-            return captured
-        red, green, blue = parse_rgb(rgb)
         return build_vendor_color_access(_build_rgb_brightness_tail(red, green, blue, brightness))
 
-    if normalized_rgb in AMARAN_CAPTURED_RGB_ACCESS:
-        return AMARAN_CAPTURED_RGB_ACCESS[normalized_rgb]
-
-    red, green, blue = parse_rgb(rgb)
-    params_tail = bytes(
-        [
-            0xA0,
-            0x00,
-            0x00,
-            0x00,
-            _scale(blue, 0xA0),
-            _scale(green, 0x80) + _scale(blue, 0x0F),
-            _scale(green, 0x3E),
-            _scale(red, 0xFA),
-            0x84,
-        ]
-    )
-    return build_vendor_color_access(params_tail)
+    return build_vendor_color_access(_build_rgb_tail(red, green, blue))
 
 
 def build_cct_access(kelvin: int, tint: float = 0.0, *, brightness: int | None = None) -> bytes:
@@ -246,26 +224,38 @@ def normalize_rgb(rgb: str) -> str:
     return value
 
 
-def _scale(channel: int, maximum: int) -> int:
-    normalized = channel / 255
-    return round((normalized**AMARAN_RGB_MIDTONE_GAMMA) * maximum)
-
-
 def _scale_linear(percent: int, maximum: int) -> int:
     return round((percent / 100) * maximum)
 
 
+def _build_rgb_tail(red: int, green: int, blue: int) -> bytes:
+    return _build_rgb_tail_with_prefix(red, green, blue, 0xA0, 0x00)
+
+
 def _build_rgb_brightness_tail(red: int, green: int, blue: int, brightness: int) -> bytes:
+    return _build_rgb_tail_with_prefix(
+        red,
+        green,
+        blue,
+        _scale_linear(brightness, 0x80),
+        _scale_linear(brightness, 0x3E),
+    )
+
+
+def _build_rgb_tail_with_prefix(red: int, green: int, blue: int, byte0: int, byte1: int) -> bytes:
+    red_fixed = round(red * 1000 / 255)
+    green_fixed = round(green * 1000 / 255)
+    blue_fixed = round(blue * 4000 / 255)
     return bytes(
         [
-            _scale_linear(brightness, 0x80),
-            _scale_linear(brightness, 0x3E),
+            byte0,
+            byte1,
             0x00,
             0x00,
-            _scale(blue, 0xA0),
-            _scale(green, 0x80) + _scale(blue, 0x0F),
-            _scale(green, 0x3E),
-            _scale(red, 0xFA),
+            blue_fixed & 0xFF,
+            ((green_fixed & 0x0F) << 4) | ((blue_fixed >> 8) & 0x0F),
+            ((red_fixed & 0x03) << 6) | ((green_fixed >> 4) & 0x3F),
+            (red_fixed >> 2) & 0xFF,
             0x84,
         ]
     )
