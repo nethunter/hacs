@@ -565,7 +565,7 @@ def apply_remembered_defaults(app_state: AppState, address: str, light_state: Li
     previous = app_state.current_states.get(address)
     if previous is None or light_state.brightness is not None:
         return light_state
-    if light_state.hue is None and light_state.saturation is None:
+    if not _state_uses_brightness_payload(light_state):
         return light_state
 
     remembered = light_state.normalized()
