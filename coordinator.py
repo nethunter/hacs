@@ -72,10 +72,7 @@ class StudioLighterCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("Initial Studio Lighter proxy selection failed: %s", error)
 
     async def _async_update_data(self) -> dict[str, Any]:
-        return {
-            "lights": self.controller.list_lights(),
-            "proxy": self.controller.proxy_status(),
-        }
+        return self._current_data()
 
     async def async_save_state(self) -> None:
         await self.store.async_save()
@@ -83,9 +80,19 @@ class StudioLighterCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_set_light_state(self, address: str, payload) -> None:
         await self.controller.set_state(address, payload)
         await self.async_save_state()
-        await self.async_request_refresh()
+        self.async_set_updated_data(self._current_data())
+        try:
+            await self.async_request_refresh()
+        except Exception as error:
+            _LOGGER.debug("Studio Lighter refresh after state update failed: %s", error)
 
     async def async_remove_light(self, address: str, *, reset_node: bool = False) -> None:
         await self.controller.remove_light(address, reset_node=reset_node)
         await self.async_save_state()
         await self.async_request_refresh()
+
+    def _current_data(self) -> dict[str, Any]:
+        return {
+            "lights": self.controller.list_lights(),
+            "proxy": self.controller.proxy_status(),
+        }
