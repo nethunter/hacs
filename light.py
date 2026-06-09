@@ -29,6 +29,8 @@ from .coordinator import StudioLighterCoordinator
 
 _LOGGER = logging.getLogger(__name__)
 
+DEFAULT_CCT_KELVIN = 5600
+
 
 async def async_setup_entry(
     hass: HomeAssistant,
@@ -104,7 +106,11 @@ class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntit
 
     @property
     def color_temp_kelvin(self) -> int | None:
-        return self._light.get("current_state", {}).get("cct")
+        state = self._light.get("current_state", {})
+        cct = state.get("cct")
+        if cct is None and state.get("on") and not state.get("rgb"):
+            return DEFAULT_CCT_KELVIN
+        return int(cct) if cct is not None else None
 
     @property
     def rgb_color(self) -> tuple[int, int, int] | None:
@@ -114,16 +120,20 @@ class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntit
         return tuple(int(rgb[index : index + 2], 16) for index in (0, 2, 4))
 
     @property
-    def color_mode(self) -> ColorMode:
+    def color_mode(self) -> ColorMode | None:
         state = self._light.get("current_state", {})
         if state.get("rgb"):
             return ColorMode.RGB
-        return ColorMode.COLOR_TEMP
+        if state.get("cct") is not None or state.get("on"):
+            return ColorMode.COLOR_TEMP
+        return None
 
     async def async_turn_on(self, **kwargs: Any) -> None:
         brightness = kwargs.get(ATTR_BRIGHTNESS)
         color_temp_kelvin = kwargs.get(ATTR_COLOR_TEMP_KELVIN)
         rgb_color = kwargs.get(ATTR_RGB_COLOR)
+        if color_temp_kelvin is not None:
+            rgb_color = None
         state = LightState(
             on=True,
             brightness=round(int(brightness) * 100 / 255) if brightness is not None else None,
