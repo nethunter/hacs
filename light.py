@@ -134,6 +134,8 @@ class StudioLighterLight(CoordinatorEntity[StudioLighterCoordinator], LightEntit
         rgb_color = kwargs.get(ATTR_RGB_COLOR)
         if color_temp_kelvin is not None:
             rgb_color = None
+        elif brightness is not None and rgb_color is None and self.color_mode == ColorMode.COLOR_TEMP:
+            color_temp_kelvin = self.color_temp_kelvin
         state = LightState(
             on=True,
             brightness=round(int(brightness) * 100 / 255) if brightness is not None else None,

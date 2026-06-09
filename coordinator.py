@@ -86,7 +86,7 @@ class StudioLighterCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception as error:
             _LOGGER.debug("Studio Lighter refresh after state update failed: %s", error)
 
-    async def async_remove_light(self, address: str, *, reset_node: bool = False) -> None:
+    async def async_remove_light(self, address: str, *, reset_node: bool = True) -> None:
         await self.controller.remove_light(address, reset_node=reset_node)
         await self.async_save_state()
         await self.async_request_refresh()

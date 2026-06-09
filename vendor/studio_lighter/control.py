@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass
 
 from .vendors.amaran.codec import (
@@ -18,6 +19,8 @@ from .mesh_state import next_sequence
 from .models import Light, LightState
 from .proxy_session import SentProxyPacket
 from .storage import AppState
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class ProtocolNotImplementedError(RuntimeError):
@@ -57,6 +60,14 @@ def build_local_mesh_state_packet(
     network = app_state.mesh_network
     mesh_destination = destination or light.mesh_address or network.group_address
     sequence = next_sequence(app_state)
+    _LOGGER.debug(
+        "Studio Lighter packet state=%s name=%s destination=%s sequence=%s access_payload=%s",
+        light_state.to_dict(),
+        name,
+        mesh_destination,
+        sequence,
+        access_payload.hex(),
+    )
     packet = build_raw_access_packet(
         network_key=bytes.fromhex(network.network_key),
         application_key=bytes.fromhex(network.application_key),
@@ -173,29 +184,18 @@ def _access_payload_for_state(light_state: LightState) -> tuple[bytes, str]:
 def _packet_states_for_state(light_state: LightState) -> list[LightState]:
     if light_state.on is False:
         return [light_state]
-    control_state = LightState(
-        brightness=light_state.brightness,
-        cct=light_state.cct,
-        tint=light_state.tint,
-        rgb=light_state.rgb,
-        hue=light_state.hue,
-        saturation=light_state.saturation,
-    ).normalized()
-    control_states = _split_cct_brightness_state(control_state)
     if light_state.on is True and _has_non_power_controls(light_state):
-        return [LightState(on=True), *control_states]
-    if control_states != [control_state]:
-        return control_states
+        return [
+            LightState(
+                brightness=light_state.brightness,
+                cct=light_state.cct,
+                tint=light_state.tint,
+                rgb=light_state.rgb,
+                hue=light_state.hue,
+                saturation=light_state.saturation,
+            ).normalized()
+        ]
     return [light_state]
-
-
-def _split_cct_brightness_state(light_state: LightState) -> list[LightState]:
-    if light_state.cct is None or light_state.brightness is None:
-        return [light_state]
-    return [
-        LightState(brightness=light_state.brightness),
-        LightState(cct=light_state.cct, tint=light_state.tint).normalized(),
-    ]
 
 
 def _has_non_power_controls(light_state: LightState) -> bool:

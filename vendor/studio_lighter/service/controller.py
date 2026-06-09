@@ -5,7 +5,7 @@ import time
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable
 
-from ..amaran_replay import ReplayPacket
+from ..amaran_replay import AMARAN_REMOVE_DEVICE_ACCESS, ReplayPacket, build_raw_access_packet
 from ..constants import DEFAULT_VENDOR_COMPANY_ID, DEFAULT_VENDOR_MODEL_ID
 from ..control import AppliedLightState, ApplyResult, build_local_mesh_state_packets
 from ..mesh_config import (
@@ -13,7 +13,6 @@ from ..mesh_config import (
     build_composition_data_get,
     build_model_app_bind,
     build_model_subscription_add,
-    build_node_reset,
 )
 from ..mesh_crypto import encode_unsegmented_device_message
 from ..mesh_provisioning import provision_device
@@ -290,22 +289,29 @@ class StudioController:
         async with self._lock:
             state = self.store.load()
             light = require_light(state.lights, address)
+            previous_state = state.current_states.get(light.address)
             resolved_state = apply_remembered_defaults(state, light.address, light_state)
             built = build_local_mesh_state_packets(state, [(light, resolved_state)], destination=destination)
-            self.store.save(state)
-
-        result = await self._send_built(
-            built,
-            for_light=light.address,
-            delay_seconds=delay_seconds,
-            listen_seconds=listen_seconds,
-        )
-
-        async with self._lock:
-            state = self.store.load()
             remember_light_state(state, light.address, resolved_state)
             self.store.save(state)
-        return result
+
+        try:
+            return await self._send_built(
+                built,
+                for_light=light.address,
+                delay_seconds=delay_seconds,
+                listen_seconds=listen_seconds,
+            )
+        except Exception:
+            async with self._lock:
+                state = self.store.load()
+                if state.current_states.get(light.address) == merge_light_state(previous_state, resolved_state):
+                    if previous_state is None:
+                        state.current_states.pop(light.address, None)
+                    else:
+                        state.current_states[light.address] = previous_state
+                    self.store.save(state)
+            raise
 
     async def apply_scene(
         self,
@@ -401,7 +407,7 @@ class StudioController:
         async with self._lock:
             state = self.store.load()
             light = require_light(state.lights, address)
-            packet = _build_node_reset_packet(state, address) if reset_node else None
+            packet = _build_remove_device_packet(state, address) if reset_node else None
             if packet is not None:
                 self.store.save(state)
 
@@ -563,8 +569,37 @@ def build_config_packets(
 
 def apply_remembered_defaults(app_state: AppState, address: str, light_state: LightState) -> LightState:
     previous = app_state.current_states.get(address)
-    if previous is None or light_state.brightness is not None:
+    if previous is None:
         return light_state
+
+    if light_state.brightness is not None and _state_mode(light_state) is None:
+        remembered = light_state.normalized()
+        previous_mode = _state_mode(previous)
+        if previous_mode == "cct":
+            return LightState(
+                on=remembered.on,
+                brightness=remembered.brightness,
+                cct=previous.cct,
+                tint=previous.tint,
+            )
+        if previous_mode == "rgb":
+            return LightState(
+                on=remembered.on,
+                brightness=remembered.brightness,
+                rgb=previous.rgb,
+            )
+        if previous_mode == "hsic":
+            return LightState(
+                on=remembered.on,
+                brightness=remembered.brightness,
+                hue=previous.hue,
+                saturation=previous.saturation,
+            )
+        return light_state
+
+    if light_state.brightness is not None:
+        return light_state
+
     if not _state_uses_brightness_payload(light_state):
         return light_state
 
@@ -645,32 +680,24 @@ def _rank_proxy_candidates(
     return sorted(saved, key=score, reverse=True)
 
 
-def _build_node_reset_packet(state: AppState, address: str) -> ReplayPacket:
+def _build_remove_device_packet(state: AppState, address: str) -> ReplayPacket:
     if state.mesh_network is None:
-        raise RuntimeError("no local mesh network exists; cannot unprovision light")
+        raise RuntimeError("no local mesh network exists; cannot remove light from mesh")
     light = require_light(state.lights, address)
     if light.mesh_address is None:
-        raise RuntimeError(f"light {address!r} has no mesh address; cannot unprovision it")
-    if address not in state.mesh_nodes:
-        raise RuntimeError(f"no mesh node state for {address!r}; cannot unprovision it")
+        raise RuntimeError(f"light {address!r} has no mesh address; cannot remove it from mesh")
 
     network = state.mesh_network
-    node = state.mesh_nodes[address]
     sequence = next_sequence(state)
-    access_payload = build_node_reset()
-    return ReplayPacket(
-        name="config-node-reset",
+    return build_raw_access_packet(
+        network_key=bytes.fromhex(network.network_key),
+        application_key=bytes.fromhex(network.application_key),
+        access_payload=AMARAN_REMOVE_DEVICE_ACCESS,
         sequence=sequence,
-        access_payload=access_payload,
-        network_pdu=encode_unsegmented_device_message(
-            network_key=bytes.fromhex(network.network_key),
-            device_key=bytes.fromhex(node.device_key),
-            access_payload=access_payload,
-            sequence=sequence,
-            source=network.provisioner_address,
-            destination=light.mesh_address,
-            iv_index=network.iv_index,
-        ),
+        source=network.provisioner_address,
+        destination=light.mesh_address,
+        iv_index=network.iv_index,
+        name="amaran-remove-device",
     )
 
 

@@ -32,12 +32,24 @@ AMARAN_RGB_40C000_ACCESS = bytes.fromhex("2661a00000000010ef3e84")
 AMARAN_RGB_40C0FF_ACCESS = bytes.fromhex("2610a0000000a01fef3e84")
 AMARAN_CCT_5000K_ACCESS = bytes.fromhex("26a40000000040419f0282")
 AMARAN_CCT_5600K_ACCESS = bytes.fromhex("2668000000004001a30282")
-AMARAN_CCT_5600K_MAGENTA_1_ACCESS = bytes.fromhex("2648000000002001a30282")
-AMARAN_CCT_5600K_GREEN_1_ACCESS = bytes.fromhex("2627000000000000a30282")
+# Green/magenta tint axis is symmetric around 0x40: 0x00 full magenta, 0x80 full
+# green, with the CCT LSB nudging by one at the extremes. Endpoints captured in
+# amaran-desktop-9.pcapng (TT sweep 0x00/0x20/0x40/0x80) and confirmed live.
+AMARAN_CCT_5600K_MAGENTA_0_5_ACCESS = bytes.fromhex("2648000000002001a30282")
+AMARAN_CCT_5600K_MAGENTA_1_ACCESS = bytes.fromhex("2627000000000000a30282")
+AMARAN_CCT_5600K_GREEN_1_ACCESS = bytes.fromhex("26a9000000008002a30282")
 AMARAN_CCT_5000K_BRIGHTNESS_89_ACCESS = bytes.fromhex("26800000000040419fde82")
-AMARAN_CCT_5000K_MAGENTA_0_8_BRIGHTNESS_89_ACCESS = bytes.fromhex("267f0000000040409fde82")
-AMARAN_CCT_5000K_GREEN_0_5_BRIGHTNESS_89_ACCESS = bytes.fromhex("262000000000e0419fde82")
 AMARAN_CCT_6500K_BRIGHTNESS_93_ACCESS = bytes.fromhex("26f30000000040a1a8e882")
+# CCT + brightness anchors from amaran-desktop-cct-changes.pcapng (annotated).
+AMARAN_CCT_5000K_BRIGHTNESS_25_ACCESS = bytes.fromhex("26e00000000040419f3e82")
+AMARAN_CCT_6500K_BRIGHTNESS_25_ACCESS = bytes.fromhex("26490000000040a1a83e82")
+AMARAN_CCT_5000K_BRIGHTNESS_85_ACCESS = bytes.fromhex("26760000000040419fd482")
+AMARAN_CCT_3200K_BRIGHTNESS_85_ACCESS = bytes.fromhex("262b00000000400194d482")
+AMARAN_CCT_3200K_MAGENTA_1_BRIGHTNESS_85_ACCESS = bytes.fromhex("26ea00000000000094d482")
+AMARAN_CCT_3200K_GREEN_1_BRIGHTNESS_85_ACCESS = bytes.fromhex("266c00000000800294d482")
+# "Remove device" / factory unprovision command. After this is delivered to the
+# fixture it leaves the mesh and re-advertises Mesh Provisioning service 0x1827.
+AMARAN_REMOVE_DEVICE_ACCESS = bytes.fromhex("269d00000000000000009d")
 AMARAN_BRIGHTNESS_11_ACCESS = bytes.fromhex("262a000000000000801b8f")
 AMARAN_BRIGHTNESS_0_ACCESS = bytes.fromhex("268f00000000000000008f")
 AMARAN_BRIGHTNESS_25_ACCESS = bytes.fromhex("264d000000000000803e8f")
@@ -105,10 +117,16 @@ AMARAN_CAPTURED_BRIGHTNESS_ACCESS = {
     89: AMARAN_BRIGHTNESS_89_ACCESS,
     100: AMARAN_BRIGHTNESS_100_ACCESS,
 }
+# Verified captured CCT + brightness vectors, all reproduced by build_cct_access.
+# Tint endpoints (3200K, 85%) lock in the symmetric green/magenta encoding.
 AMARAN_CAPTURED_CCT_BRIGHTNESS_ACCESS = {
+    (5000, 0.0, 25): AMARAN_CCT_5000K_BRIGHTNESS_25_ACCESS,
+    (6500, 0.0, 25): AMARAN_CCT_6500K_BRIGHTNESS_25_ACCESS,
+    (5000, 0.0, 85): AMARAN_CCT_5000K_BRIGHTNESS_85_ACCESS,
+    (3200, 0.0, 85): AMARAN_CCT_3200K_BRIGHTNESS_85_ACCESS,
+    (3200, 1.0, 85): AMARAN_CCT_3200K_MAGENTA_1_BRIGHTNESS_85_ACCESS,
+    (3200, -1.0, 85): AMARAN_CCT_3200K_GREEN_1_BRIGHTNESS_85_ACCESS,
     (5000, 0.0, 89): AMARAN_CCT_5000K_BRIGHTNESS_89_ACCESS,
-    (5000, 0.8, 89): AMARAN_CCT_5000K_MAGENTA_0_8_BRIGHTNESS_89_ACCESS,
-    (5000, -0.5, 89): AMARAN_CCT_5000K_GREEN_0_5_BRIGHTNESS_89_ACCESS,
     (6500, 0.0, 93): AMARAN_CCT_6500K_BRIGHTNESS_93_ACCESS,
 }
 AMARAN_CAPTURED_HSIC_ACCESS = {
@@ -149,12 +167,14 @@ def build_cct_access(kelvin: int, tint: float = 0.0, *, brightness: int | None =
         if anchor is not None:
             return anchor
 
-    cct_value = round(0x9F41 + ((kelvin - 5000) * 8 / 5))
-    if tint >= 0:
-        tint_byte = round(0x40 - (tint * 0x20))
-    else:
-        tint_byte = round(0x40 + (tint * 0x40))
-        cct_value += round(tint)
+    # Neutral CCT captures advance by 0x10 per 10K and keep the low nibble at
+    # 0x1. Letting 5K half-steps produce low nibble 0x9 makes some fixtures
+    # render a green-tinted intermediate state.
+    cct_value = 0x9F41 + (round((kelvin - 5000) / 10) * 0x10)
+    # Tint is a symmetric axis centered on 0x40: +1.0 (magenta) -> 0x00,
+    # -1.0 (green) -> 0x80. The CCT value nudges by one LSB at the extremes.
+    tint_byte = round(0x40 - (tint * 0x40))
+    cct_value -= round(tint)
 
     params_tail = bytes(
         [

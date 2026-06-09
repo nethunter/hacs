@@ -240,31 +240,29 @@ Decoded controller-originated payloads:
 | `40C0FF` | `1` | `49152` | `0x0026` | `10a0000000a01fef3e84` | `2610a0000000a01fef3e84` |
 | 5000K CCT | `1` | `49152` | `0x0026` | `a40000000040419f0282` | `26a40000000040419f0282` |
 | 5600K CCT | `1` | `49152` | `0x0026` | `68000000004001a30282` | `2668000000004001a30282` |
-| 5600K, magenta +1.0 | `1` | `49152` | `0x0026` | `48000000002001a30282` | `2648000000002001a30282` |
-| 5600K, green +1.0 | `1` | `49152` | `0x0026` | `27000000000000a30282` | `2627000000000000a30282` |
+| 5600K, magenta +0.5 | `1` | `49152` | `0x0026` | `48000000002001a30282` | `2648000000002001a30282` |
+| 5600K, magenta +1.0 | `1` | `49152` | `0x0026` | `27000000000000a30282` | `2627000000000000a30282` |
 
 The `40C0FF` payload was confirmed live and matches the Amaran Desktop color. The generic RGB encoder keeps this and the other captured RGB samples as exact anchors before falling back to the current approximate interpolation.
 
-The CCT values use a linear little-endian field in parameter bytes 6-7. Tint changes byte 5 and, at the green endpoint, shifts the low CCT byte down by one. The implementation calculates tint for any supported CCT value:
+The CCT values use a linear little-endian field in parameter bytes 6-7. Tint changes byte 5 on a symmetric green/magenta axis: `0x00` full magenta, `0x40` neutral, `0x80` full green. At the tint endpoints, the CCT field nudges by one LSB. The implementation calculates tint for any supported CCT value:
 
 ```text
-cct_value = round(0x9f41 + ((kelvin - 5000) * 8 / 5))
-if tint >= 0:
-    tint_byte = round(0x40 - (tint * 0x20))
-else:
-    tint_byte = round(0x40 + (tint * 0x40))
-    cct_value += round(tint)
+cct_value = 0x9f41 + round((kelvin - 5000) / 10) * 0x10
+tint_byte = round(0x40 - tint * 0x40)
+cct_value -= round(tint)
 tail = 00 00 00 00 tint_byte low(cct_value) high(cct_value) 02 82
 ```
 
-This formula was confirmed live for 3200K (`2659000000004001940282`) and 6500K (`260d0000000040a1a80282`).
+This formula was confirmed live for 3200K (`2659000000004001940282`) and 6500K (`260d0000000040a1a80282`). Neutral CCT values must stay on the 10K protocol grid so the CCT low nibble remains `0x1`; 5K half-step values with low nibble `0x9` have been observed to render green on hardware.
 
 Capture: `logs/amaran-desktop-9.pcapng` shows CCT tint adjustments at 5600K. The CLI currently exposes tint from `-1.0` (green) to `1.0` (magenta) and preserves the exact captured endpoints:
 
 ```text
-5600K neutral      26 68 00 00 00 00 40 01 a3 02 82
-5600K magenta +1  26 48 00 00 00 00 20 01 a3 02 82
-5600K green -1    26 27 00 00 00 00 00 00 a3 02 82
+5600K neutral       26 68 00 00 00 00 40 01 a3 02 82
+5600K magenta +0.5  26 48 00 00 00 00 20 01 a3 02 82
+5600K magenta +1    26 27 00 00 00 00 00 00 a3 02 82
+5600K green -1      26 a9 00 00 00 00 80 02 a3 02 82
 ```
 
 ## Desktop Color Changes Capture
@@ -343,3 +341,20 @@ Decoded patterns:
 - Generic RGB-with-brightness can be built by using linear brightness scaling for the prefix and the existing RGB gamma/channel mapping for the color bytes.
 - Brightness-only endpoints are still treated as captured anchors because the byte before the brightness byte varies between `00` and `80` in ways that need more explanation before interpolating arbitrary percentages.
 - HSI hue at saturation 100% and brightness 50% encodes hue as little-endian `25 + hue * 32`, with hue clamped at 360. Saturation values below 100% still need more samples before general interpolation.
+
+## Annotated CCT Sweep And Remove Device
+
+Capture: `logs/amaran-desktop-cct-changes.pcapng` (packet comments mark the relevant frames).
+
+This capture sweeps kelvin, brightness, and green/magenta tint, and is the authoritative source for the CCT field decoding in `CCT_BRIGHTNESS_PACKETS.md`. Key results:
+
+- Brightness byte = `floor(percent * 2.5)`, independent of kelvin and tint (confirmed at 25%/85% across 3200/5000/6500K). `0x02` is the "brightness untouched" sentinel.
+- The green/magenta tint byte `TT` is a symmetric axis: `0x00` full magenta, `0x40` neutral, `0x80` full green, i.e. `TT = round(0x40 - tint * 0x40)`, with the CCT little-endian value nudging -/+1 LSB at the extremes. This corrected the previously mislabeled `amaran-desktop-9.pcapng` endpoints (the full sweep there is `TT 0x00/0x20/0x40/0x80`).
+
+Remove device:
+
+| User action | Frame | Source | Destination | Access payload | Notes |
+| --- | ---: | ---: | ---: | --- | --- |
+| Remove device | `15885` | `1` | `2` | `269d00000000000000009d` | Vendor `0x26`, all-zero params, terminator `0x9d` |
+
+After this single command the fixture leaves the mesh and starts advertising Mesh Provisioning service `0x1827` again (617 advertising frames follow), i.e. it returns to the unprovisioned/factory state. The later "Remove device as well?" annotation sits on a link-layer frame with no corresponding second vendor command - one command is sufficient. This command is decoded and stored as `AMARAN_REMOVE_DEVICE_ACCESS` but intentionally not wired to a CLI send because it is destructive.

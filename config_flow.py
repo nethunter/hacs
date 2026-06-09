@@ -10,6 +10,7 @@ import voluptuous as vol
 
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigEntry, OptionsFlowWithReload
+from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 from homeassistant.helpers.storage import Store
@@ -37,6 +38,7 @@ from .const import (
 _LOGGER = logging.getLogger(__name__)
 
 MODEL_OPTIONS = [UNKNOWN_MODEL, *sorted(SUPPORTED_MODELS)]
+POST_PROVISION_CONFIG_TIMEOUT = 45.0
 
 
 class _FlowStore:
@@ -141,7 +143,7 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
         if user_input and CONF_LIGHT_NAME in user_input:
             self._provision_task = self.hass.async_create_task(
-                self._require_controller().provision(
+                self._async_provision_light(
                     self._selected_address,
                     name=user_input.get(CONF_LIGHT_NAME),
                     model=user_input.get(CONF_MODEL),
@@ -218,6 +220,28 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
 
     async def _async_scan(self) -> list[dict[str, Any]]:
         return [device.to_dict() for device in await self._require_controller().scan()]
+
+    async def _async_provision_light(
+        self,
+        address: str,
+        *,
+        name: str | None,
+        model: str | None,
+    ) -> None:
+        controller = self._require_controller()
+        light = await controller.provision(
+            address,
+            name=name,
+            model=model,
+            skip_config=True,
+        )
+        _schedule_post_provision_config(
+            self.hass,
+            controller,
+            light.address,
+            entry=self._existing_entry,
+            store=self._store,
+        )
 
     async def _async_load_entry_state(self, entry: ConfigEntry) -> None:
         store: Store[dict[str, Any]] = Store(
@@ -342,7 +366,7 @@ class StudioLighterOptionsFlow(OptionsFlowWithReload):
             return await self.async_step_add()
         if user_input and CONF_LIGHT_NAME in user_input:
             self._provision_task = self.hass.async_create_task(
-                self._require_controller().provision(
+                self._async_provision_light(
                     self._selected_address,
                     name=user_input.get(CONF_LIGHT_NAME),
                     model=user_input.get(CONF_MODEL),
@@ -396,7 +420,7 @@ class StudioLighterOptionsFlow(OptionsFlowWithReload):
         if user_input and CONF_ADDRESS in user_input:
             await self._require_controller().remove_light(
                 user_input[CONF_ADDRESS],
-                reset_node=bool(user_input.get(CONF_RESET_NODE, False)),
+                reset_node=bool(user_input.get(CONF_RESET_NODE, True)),
             )
             await self._async_update_entry_state()
             return self.async_create_entry(title="Studio Lighter", data={})
@@ -414,13 +438,35 @@ class StudioLighterOptionsFlow(OptionsFlowWithReload):
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
                     ),
-                    vol.Optional(CONF_RESET_NODE, default=False): bool,
+                    vol.Optional(CONF_RESET_NODE, default=True): bool,
                 }
             ),
         )
 
     async def _async_scan(self) -> list[dict[str, Any]]:
         return [device.to_dict() for device in await self._require_controller().scan()]
+
+    async def _async_provision_light(
+        self,
+        address: str,
+        *,
+        name: str | None,
+        model: str | None,
+    ) -> None:
+        controller = self._require_controller()
+        light = await controller.provision(
+            address,
+            name=name,
+            model=model,
+            skip_config=True,
+        )
+        _schedule_post_provision_config(
+            self.hass,
+            controller,
+            light.address,
+            entry=self._config_entry,
+            store=self._store,
+        )
 
     def _ensure_controller(self) -> None:
         if self._controller is not None:
@@ -493,6 +539,50 @@ def _no_devices_reason(devices: list[dict[str, Any]]) -> str:
     if any(not device["saved"] and device["provisioned"] for device in devices):
         return "already_provisioned"
     return "no_devices"
+
+
+def _schedule_post_provision_config(
+    hass: HomeAssistant,
+    controller: StudioController,
+    address: str,
+    *,
+    entry: ConfigEntry | None,
+    store: _FlowStore,
+) -> None:
+    hass.async_create_task(
+        _async_post_provision_config(
+            hass,
+            controller,
+            address,
+            entry=entry,
+            store=store,
+        )
+    )
+
+
+async def _async_post_provision_config(
+    hass: HomeAssistant,
+    controller: StudioController,
+    address: str,
+    *,
+    entry: ConfigEntry | None,
+    store: _FlowStore,
+) -> None:
+    try:
+        await asyncio.wait_for(
+            controller.configure(address),
+            timeout=POST_PROVISION_CONFIG_TIMEOUT,
+        )
+    except Exception as error:
+        _LOGGER.warning(
+            "Studio Lighter provisioned %s but post-provision mesh configuration did not complete: %s",
+            address,
+            error,
+        )
+        return
+
+    if entry is not None:
+        await _async_update_entry_state(hass, entry, store.load())
 
 
 async def _async_update_entry_state(hass, entry: ConfigEntry, state: AppState) -> None:

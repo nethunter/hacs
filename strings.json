@@ -42,7 +42,12 @@
         "title": "Configure Studio Lighter"
       },
       "remove": {
-        "title": "Remove light"
+        "title": "Remove light",
+        "description": "Remove a light from Home Assistant. By default Studio Lighter also sends the Amaran remove-device command so the light leaves the mesh and can be provisioned again.",
+        "data": {
+          "address": "Light",
+          "reset_node": "Remove from mesh"
+        }
       }
     },
     "abort": {

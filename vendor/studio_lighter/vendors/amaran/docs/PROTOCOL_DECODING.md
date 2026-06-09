@@ -8,7 +8,9 @@ This document tracks Amaran Desktop control modes that are not yet fully encoded
 | --- | --- | --- | --- |
 | RGB | `0x26` | Implemented | Captured anchors in `amaran_replay.py` |
 | CCT | `0x26` | Implemented | Little-endian kelvin field plus tint byte |
-| CCT green/magenta tint | `0x26` | Implemented | Separate from RGB hue; `-1.0` green to `1.0` magenta |
+| CCT green/magenta tint | `0x26` | Implemented | Symmetric `TT` axis `0x00` magenta / `0x40` neutral / `0x80` green (`TT = round(0x40 - tint * 0x40)`, CCT LSB -/+1 at extremes). Confirmed in `cct-changes` + `amaran-desktop-9`. See `CCT_BRIGHTNESS_PACKETS.md` |
+| CCT + brightness | `0x26` | Implemented | `brightness_byte = floor(percent * 2.5)`, independent of kelvin/tint; confirmed at 25%/85% across 3200/5000/6500K in `cct-changes` |
+| Remove device | `0x26` | Decoded | `269d00000000000000009d` to the fixture unprovisions it; device then re-advertises Mesh Provisioning `0x1827`. Not wired to a CLI command (destructive) |
 | Power on | `0x26` | Implemented | Access payload `260e00000000000000000e` |
 | Power off | `0x26` | Implemented | Access payload `260a00000000000000000a` |
 | Unicast power on | `0x26` | Implemented | Access payload `268d00000000000000018c` from `amaran-desktop-color-changes` |
@@ -25,7 +27,8 @@ Capture short, isolated Amaran Desktop traces for each row below. Decode control
 | --- | --- | --- |
 | Brightness-only interpolation | Capture stable 10% increments without slider drag noise | Explain why byte 7 alternates between `00` and `80` |
 | Brightness + RGB | Live-test generic RGB-with-brightness colors | Confirm generated non-anchor colors on hardware |
-| Brightness + CCT | Change brightness while holding more fixed kelvin/tint values | Confirm CCT brightness byte across endpoints |
+| ~~Brightness + CCT~~ | Done - `logs/amaran-desktop-cct-changes.pcapng` | Resolved: brightness byte `floor(percent * 2.5)`, independent of kelvin/tint |
+| ~~CCT tint mapping fix~~ | Done - `logs/amaran-desktop-cct-changes.pcapng` + `amaran-desktop-9.pcapng` | Resolved: `build_cct_access` now uses symmetric `TT = round(0x40 - tint * 0x40)` plus -/+1 CCT LSB at the extremes |
 | HSIC hue | Live-test generated saturation 100 hue values | Confirm generated non-anchor hue values on hardware |
 | HSIC saturation | Adjust saturation at fixed hue/CCT/tint | Generalize saturation bytes beyond 50/100 |
 | HSIC CCT | Adjust CCT inside HSIC mode | Compare payload tails against plain CCT mode |
