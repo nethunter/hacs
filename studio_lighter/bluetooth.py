@@ -8,12 +8,8 @@ from typing import Any
 from homeassistant.components import bluetooth
 from homeassistant.core import HomeAssistant
 
-from ._vendor import install as install_vendor
-
-install_vendor()
-
-from studio_lighter.constants import MESH_PROVISIONING_SERVICE_UUID, MESH_PROXY_SERVICE_UUID
-from studio_lighter.models import MeshScanDevice, deduce_model_from_device_name
+from .vendor.studio_lighter.constants import MESH_PROVISIONING_SERVICE_UUID, MESH_PROXY_SERVICE_UUID
+from .vendor.studio_lighter.models import MeshScanDevice, deduce_model_from_device_name
 
 _LOGGER = logging.getLogger(__name__)
 

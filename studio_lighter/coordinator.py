@@ -10,15 +10,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator
 
-from ._vendor import install as install_vendor
-
-install_vendor()
-
-from studio_lighter import AppState, StudioController
-from studio_lighter.proxy_session import AsyncProxySession
-
 from .bluetooth import HassBluetoothAdapter
 from .const import DOMAIN, ENTRY_STATE, STORAGE_KEY, STORAGE_VERSION
+from .vendor.studio_lighter import AppState, StudioController
+from .vendor.studio_lighter.proxy_session import AsyncProxySession
 
 _LOGGER = logging.getLogger(__name__)
 

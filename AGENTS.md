@@ -14,9 +14,7 @@ For targeted import or packet checks with inline Python, keep `-i` so stdin is p
 
 ```shell
 docker exec -i ha-dev python3 - <<'PY'
-import sys
-sys.path.insert(0, "/config/custom_components/studio_lighter/vendor")
-from studio_lighter.amaran_replay import build_cct_access
+from custom_components.studio_lighter.vendor.studio_lighter.amaran_replay import build_cct_access
 
 print(build_cct_access(5600, brightness=100).hex())
 PY

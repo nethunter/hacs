@@ -15,13 +15,6 @@ from homeassistant.data_entry_flow import FlowResult
 from homeassistant.helpers import selector
 from homeassistant.helpers.storage import Store
 
-from ._vendor import install as install_vendor
-
-install_vendor()
-
-from studio_lighter import AppState, StudioController
-from studio_lighter.models import SUPPORTED_MODELS, UNKNOWN_MODEL
-
 from .bluetooth import HassBluetoothAdapter
 from .const import (
     CONF_ADD_ANOTHER,
@@ -34,11 +27,17 @@ from .const import (
     STORAGE_KEY,
     STORAGE_VERSION,
 )
+from .vendor.studio_lighter import AppState, StudioController
+from .vendor.studio_lighter.models import SUPPORTED_MODELS, UNKNOWN_MODEL
 
 _LOGGER = logging.getLogger(__name__)
 
 MODEL_OPTIONS = [UNKNOWN_MODEL, *sorted(SUPPORTED_MODELS)]
 POST_PROVISION_CONFIG_TIMEOUT = 45.0
+CONF_ACTION = "action"
+ACTION_ADD = "add"
+ACTION_REMOVE = "remove"
+ACTION_RESCAN = "rescan"
 
 
 class _FlowStore:
@@ -52,7 +51,59 @@ class _FlowStore:
         self.state = state
 
 
-class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
+class _ControllerFlowMixin:
+    """Shared Bluetooth controller setup for setup and options flows."""
+
+    _bluetooth: HassBluetoothAdapter | None
+    _controller: StudioController | None
+    _store: _FlowStore
+
+    @property
+    def _post_provision_entry(self) -> ConfigEntry | None:
+        raise NotImplementedError
+
+    async def _async_scan(self) -> list[dict[str, Any]]:
+        return [device.to_dict() for device in await self._require_controller().scan()]
+
+    async def _async_provision_light(
+        self,
+        address: str,
+        *,
+        name: str | None,
+        model: str | None,
+    ) -> None:
+        controller = self._require_controller()
+        light = await controller.provision(
+            address,
+            name=name,
+            model=model,
+            skip_config=True,
+        )
+        _schedule_post_provision_config(
+            self.hass,
+            controller,
+            light.address,
+            entry=self._post_provision_entry,
+            store=self._store,
+        )
+
+    def _ensure_controller(self) -> None:
+        if self._controller is not None:
+            return
+        self._bluetooth = HassBluetoothAdapter(self.hass)
+        self._controller = StudioController(
+            self._store,
+            scanner=self._bluetooth.async_scan,
+            ble_device_resolver=self._bluetooth.async_ble_device_from_address,
+        )
+
+    def _require_controller(self) -> StudioController:
+        self._ensure_controller()
+        assert self._controller is not None
+        return self._controller
+
+
+class StudioLighterConfigFlow(_ControllerFlowMixin, config_entries.ConfigFlow, domain=DOMAIN):
     """Provision lights and create the Studio Lighter config entry."""
 
     VERSION = 1
@@ -68,6 +119,10 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._selected_address: str | None = None
         self._default_name: str | None = None
         self._default_model: str | None = None
+
+    @property
+    def _post_provision_entry(self) -> ConfigEntry | None:
+        return self._existing_entry
 
     async def async_step_user(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         current_entries = self._async_current_entries()
@@ -100,7 +155,7 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             self._scan_task = None
             return self.async_abort(reason="scan_failed")
         self._scan_task = None
-        _LOGGER.warning(
+        _LOGGER.debug(
             "Studio Lighter scan found %d devices; %d eligible for provisioning: %s",
             len(self._devices),
             len(_provisionable_devices(self._devices)),
@@ -118,7 +173,7 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             return await self.async_step_name()
 
         if not devices:
-            _LOGGER.warning("Studio Lighter config flow has no eligible devices after scan: %s", self._devices)
+            _LOGGER.debug("Studio Lighter config flow has no eligible devices after scan: %s", self._devices)
             return self.async_abort(reason=_no_devices_reason(self._devices))
 
         choices = {device["address"]: _device_label(device) for device in devices}
@@ -218,31 +273,6 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=vol.Schema({vol.Required(CONF_ADD_ANOTHER, default=False): bool}),
         )
 
-    async def _async_scan(self) -> list[dict[str, Any]]:
-        return [device.to_dict() for device in await self._require_controller().scan()]
-
-    async def _async_provision_light(
-        self,
-        address: str,
-        *,
-        name: str | None,
-        model: str | None,
-    ) -> None:
-        controller = self._require_controller()
-        light = await controller.provision(
-            address,
-            name=name,
-            model=model,
-            skip_config=True,
-        )
-        _schedule_post_provision_config(
-            self.hass,
-            controller,
-            light.address,
-            entry=self._existing_entry,
-            store=self._store,
-        )
-
     async def _async_load_entry_state(self, entry: ConfigEntry) -> None:
         store: Store[dict[str, Any]] = Store(
             self.hass,
@@ -253,27 +283,12 @@ class StudioLighterConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         self._store = _FlowStore(AppState.from_dict(stored or entry.data.get(ENTRY_STATE, {})))
         self._controller = None
 
-    def _ensure_controller(self) -> None:
-        if self._controller is not None:
-            return
-        self._bluetooth = HassBluetoothAdapter(self.hass)
-        self._controller = StudioController(
-            self._store,
-            scanner=self._bluetooth.async_scan,
-            ble_device_resolver=self._bluetooth.async_ble_device_from_address,
-        )
-
-    def _require_controller(self) -> StudioController:
-        self._ensure_controller()
-        assert self._controller is not None
-        return self._controller
-
     @staticmethod
     def async_get_options_flow(config_entry: ConfigEntry) -> config_entries.OptionsFlow:
         return StudioLighterOptionsFlow(config_entry)
 
 
-class StudioLighterOptionsFlow(OptionsFlowWithReload):
+class StudioLighterOptionsFlow(_ControllerFlowMixin, OptionsFlowWithReload):
     """Add or remove lights after setup."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
@@ -289,13 +304,17 @@ class StudioLighterOptionsFlow(OptionsFlowWithReload):
         self._default_name: str | None = None
         self._default_model: str | None = None
 
+    @property
+    def _post_provision_entry(self) -> ConfigEntry:
+        return self._config_entry
+
     async def async_step_init(self, user_input: dict[str, Any] | None = None) -> FlowResult:
         await self._async_ensure_loaded_state()
-        if user_input and "action" in user_input:
-            action = user_input["action"]
-            if action == "add":
+        if user_input and CONF_ACTION in user_input:
+            action = user_input[CONF_ACTION]
+            if action == ACTION_ADD:
                 return await self.async_step_add()
-            if action == "remove":
+            if action == ACTION_REMOVE:
                 return await self.async_step_remove()
             return await self.async_step_rescan()
 
@@ -303,9 +322,13 @@ class StudioLighterOptionsFlow(OptionsFlowWithReload):
             step_id="init",
             data_schema=vol.Schema(
                 {
-                    vol.Required("action"): selector.SelectSelector(
+                    vol.Required(CONF_ACTION): selector.SelectSelector(
                         selector.SelectSelectorConfig(
-                            options={"add": "Add light", "remove": "Remove light", "rescan": "Re-scan"},
+                            options={
+                                ACTION_ADD: "Add light",
+                                ACTION_REMOVE: "Remove light",
+                                ACTION_RESCAN: "Re-scan",
+                            },
                             mode=selector.SelectSelectorMode.DROPDOWN,
                         )
                     )
@@ -442,46 +465,6 @@ class StudioLighterOptionsFlow(OptionsFlowWithReload):
                 }
             ),
         )
-
-    async def _async_scan(self) -> list[dict[str, Any]]:
-        return [device.to_dict() for device in await self._require_controller().scan()]
-
-    async def _async_provision_light(
-        self,
-        address: str,
-        *,
-        name: str | None,
-        model: str | None,
-    ) -> None:
-        controller = self._require_controller()
-        light = await controller.provision(
-            address,
-            name=name,
-            model=model,
-            skip_config=True,
-        )
-        _schedule_post_provision_config(
-            self.hass,
-            controller,
-            light.address,
-            entry=self._config_entry,
-            store=self._store,
-        )
-
-    def _ensure_controller(self) -> None:
-        if self._controller is not None:
-            return
-        self._bluetooth = HassBluetoothAdapter(self.hass)
-        self._controller = StudioController(
-            self._store,
-            scanner=self._bluetooth.async_scan,
-            ble_device_resolver=self._bluetooth.async_ble_device_from_address,
-        )
-
-    def _require_controller(self) -> StudioController:
-        self._ensure_controller()
-        assert self._controller is not None
-        return self._controller
 
     async def _async_update_entry_state(self) -> None:
         await _async_update_entry_state(self.hass, self._config_entry, self._store.load())

@@ -17,15 +17,10 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
-from ._vendor import install as install_vendor
-
-install_vendor()
-
-from studio_lighter.constants import AMARAN_CCT_MAX_KELVIN, AMARAN_CCT_MIN_KELVIN
-from studio_lighter import LightState
-
 from .const import DOMAIN
 from .coordinator import StudioLighterCoordinator
+from .vendor.studio_lighter import LightState
+from .vendor.studio_lighter.constants import AMARAN_CCT_MAX_KELVIN, AMARAN_CCT_MIN_KELVIN
 
 _LOGGER = logging.getLogger(__name__)
 

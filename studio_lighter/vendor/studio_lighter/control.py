@@ -100,45 +100,6 @@ def build_local_mesh_state_packets(
     return built
 
 
-def apply_states_via_local_mesh(
-    app_state: AppState,
-    targets: list[tuple[Light, LightState]],
-    *,
-    proxy_address: str | None = None,
-    destination: int | None = None,
-    scan_timeout: float = 10.0,
-    delay_seconds: float = 0.0,
-    listen_seconds: float = 0.0,
-) -> ApplyResult:
-    if not targets:
-        raise ValueError("at least one light state is required")
-
-    built = build_local_mesh_state_packets(app_state, targets, destination=destination)
-    packets = [packet for _, _, packet, _ in built]
-    gateway = proxy_address or targets[0][0].address
-
-    sent, notifications = asyncio.run(
-        _send_packets(
-            packets,
-            address=gateway,
-            scan_timeout=scan_timeout,
-            delay_seconds=delay_seconds,
-            listen_seconds=listen_seconds,
-        )
-    )
-
-    applied = tuple(
-        AppliedLightState(light=light, state=state, destination=mesh_destination, packet=packet)
-        for light, state, packet, mesh_destination in built
-    )
-    return ApplyResult(
-        proxy_address=gateway,
-        applied=applied,
-        sent=tuple(sent),
-        notifications=tuple(notifications),
-    )
-
-
 def _validate_sendable_state(light_state: LightState) -> None:
     if light_state.rgb and light_state.cct is not None:
         raise ValueError("light state cannot include both rgb and cct")

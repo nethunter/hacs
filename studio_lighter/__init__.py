@@ -7,12 +7,8 @@ from homeassistant.const import Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.device_registry import DeviceEntry
 
-from ._vendor import install as install_vendor
 from .const import DOMAIN
-
-install_vendor()
-
-from .coordinator import HassStateStore, StudioLighterCoordinator  # noqa: E402
+from .coordinator import HassStateStore, StudioLighterCoordinator
 
 PLATFORMS = [Platform.LIGHT]
 
