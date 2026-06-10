@@ -291,7 +291,11 @@ class StudioController:
             light = require_light(state.lights, address)
             previous_state = state.current_states.get(light.address)
             resolved_state = apply_remembered_defaults(state, light.address, light_state)
-            built = build_local_mesh_state_packets(state, [(light, resolved_state)], destination=destination)
+            built = build_local_mesh_state_packets(
+                state,
+                _targets_with_power_on_if_needed([(light, previous_state, resolved_state)]),
+                destination=destination,
+            )
             remember_light_state(state, light.address, resolved_state)
             self.store.save(state)
 
@@ -326,26 +330,37 @@ class StudioController:
                 raise KeyError(f"unknown scene {name!r}")
             scene = state.scenes[name]
             targets = [
-                (require_light(state.lights, address), apply_remembered_defaults(state, address, light_state))
+                (
+                    require_light(state.lights, address),
+                    state.current_states.get(address),
+                    apply_remembered_defaults(state, address, light_state),
+                )
                 for address, light_state in scene.light_states.items()
             ]
-            built = build_local_mesh_state_packets(state, targets)
-            self.store.save(state)
-
-        first_address = targets[0][0].address if targets else None
-        result = await self._send_built(
-            built,
-            for_light=first_address,
-            delay_seconds=delay_seconds,
-            listen_seconds=listen_seconds,
-        )
-
-        async with self._lock:
-            state = self.store.load()
-            for light, light_state in targets:
+            built = build_local_mesh_state_packets(state, _targets_with_power_on_if_needed(targets))
+            for light, _previous_state, light_state in targets:
                 remember_light_state(state, light.address, light_state)
             self.store.save(state)
-        return result
+
+        try:
+            first_address = targets[0][0].address if targets else None
+            return await self._send_built(
+                built,
+                for_light=first_address,
+                delay_seconds=delay_seconds,
+                listen_seconds=listen_seconds,
+            )
+        except Exception:
+            async with self._lock:
+                state = self.store.load()
+                for light, previous_state, light_state in targets:
+                    if state.current_states.get(light.address) == merge_light_state(previous_state, light_state):
+                        if previous_state is None:
+                            state.current_states.pop(light.address, None)
+                        else:
+                            state.current_states[light.address] = previous_state
+                self.store.save(state)
+            raise
 
     def list_scenes(self) -> list[dict[str, Any]]:
         state = self.store.load()
@@ -657,6 +672,25 @@ def _state_mode(light_state: LightState) -> str | None:
     if light_state.hue is not None or light_state.saturation is not None:
         return "hsic"
     return None
+
+
+def _targets_with_power_on_if_needed(
+    targets: list[tuple[Light, LightState | None, LightState]],
+) -> list[tuple[Light, LightState]]:
+    send_targets: list[tuple[Light, LightState]] = []
+    for light, previous_state, light_state in targets:
+        if _needs_power_on_before_control(previous_state, light_state):
+            send_targets.append((light, LightState(on=True)))
+        send_targets.append((light, light_state))
+    return send_targets
+
+
+def _needs_power_on_before_control(previous_state: LightState | None, light_state: LightState) -> bool:
+    if previous_state is None or previous_state.on is not False:
+        return False
+    if light_state.on is False:
+        return False
+    return _state_uses_brightness_payload(light_state) or light_state.brightness is not None
 
 
 def _rank_proxy_candidates(
